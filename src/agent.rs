@@ -59,20 +59,18 @@ impl Agent {
             _ => false,
         };
 
-        // 6. REFLECT — Reflexion: linguistic self-critique
-        let critique = if verified {
-            format!("Task '{}' succeeded. Verified with {} receipts. Past episodes: {}. Next goal: {}.",
-                task, match &outcome { Outcome::Success { receipts } => receipts.len(), _ => 0 },
-                context.len(),
-                next_goal.as_ref().map(|g| g.goal.as_str()).unwrap_or("none"))
-        } else {
-            format!("Task '{}' failed. Root cause: {}. Past similar failures: {}. Consider: retrieve better skills, verify before claiming success.",
-                task,
-                match &outcome {
-                    Outcome::Failure { root_cause, .. } => root_cause.as_deref().unwrap_or("unknown"),
-                    _ => "partial completion",
-                },
-                context.iter().filter(|c| c.contains("Failure") || c.contains("failed")).count())
+        // 6. REFLECT — Reflexion: call FSM230 for linguistic self-critique
+        let critique = match self.llm.fsm_reflect(
+            task,
+            &format!("{:?}", &outcome),
+            &context.join("; "),
+        ).await {
+            Ok(c) => c,
+            Err(_) => if verified {
+                format!("Task '{}' succeeded. Past episodes: {}", task, context.len())
+            } else {
+                format!("Task '{}' failed.", task)
+            }
         };
 
         // 7. LEARN — record episode + MARS-reinforce + extract skill if novel
