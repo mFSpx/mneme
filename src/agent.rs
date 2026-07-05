@@ -47,10 +47,11 @@ impl Agent {
 
         // 3. PLAN — Voyager: retrieve relevant skills, check curriculum
         let next_goal = self.memory.next_goal().await.unwrap_or(None);
-        let _skills = self.memory.retrieve_skills_similar(&[0.1, 0.2, 0.3], 3).await.unwrap_or_default();
+        let skills = self.memory.retrieve_skills_similar(&[0.1, 0.2, 0.3], 3).await.unwrap_or_default();
+        let skill_names: Vec<String> = skills.iter().map(|(s, _)| s.name.clone()).collect();
 
-        // 4. EXECUTE — attempt the task
-        let outcome = self.execute_task(task, &context).await;
+        // 4. EXECUTE — call Bonsai with full context
+        let outcome = self.execute_task(task, &context, &persona.unwrap_or_default(), &skill_names, &next_goal).await;
 
         // 5. VERIFY — Voyager's 73%: self-verification
         let verified = match &outcome {
@@ -114,18 +115,26 @@ impl Agent {
         }
     }
 
-    /// Execute a task — calls Bonsai-8B-1.58bit on :8084 for real inference
-    async fn execute_task(&self, task: &str, context: &[String]) -> Outcome {
-        let ctx_str = if context.is_empty() {
-            "no prior context".to_string()
-        } else {
-            context.join("\n")
-        };
+    /// Execute a task — calls Bonsai-8B-1.58bit on :8084 with full agent context
+    async fn execute_task(&self, task: &str, past_episodes: &[String], persona: &str, skills: &[String], next_goal: &Option<crate::memory::CurriculumGoal>) -> Outcome {
+        let skill_list = if skills.is_empty() { "none available".to_string() } else { skills.join(", ") };
+        let goal_text = next_goal.as_ref().map(|g| g.goal.as_str()).unwrap_or("none");
+        let past_text = if past_episodes.is_empty() { "none".to_string() } else { past_episodes.join("\n") };
+
+        let prompt = format!(
+            "## Persona\n{persona}\n\n\
+             ## Available Skills\n{skills}\n\n\
+             ## Current Goal\n{goal}\n\n\
+             ## Past Episodes\n{past}\n\n\
+             ## Task\n{task}\n\n\
+             Execute the task using the available skills. Report what you did and whether it succeeded.",
+            persona = persona, skills = skill_list, goal = goal_text, past = past_text, task = task
+        );
 
         match self.llm.chat(
             Model::Bonsai,
-            "You are a task execution agent. Execute the given task and report the result. Be concise.",
-            &format!("Task: {}\nContext from past episodes:\n{}", task, ctx_str),
+            "You are a task execution agent with access to a skill library. Use the persona, skills, goals, and past episodes provided to execute the task. Be concise.",
+            &prompt,
             128,
             0.0,
         ).await {
@@ -133,7 +142,7 @@ impl Agent {
                 Outcome::Success {
                     receipts: vec![
                         format!("bonsai_response: {}", response),
-                        format!("context_episodes: {}", context.len()),
+                        format!("past_episodes: {}", past_episodes.len()),
                     ]
                 }
             }
