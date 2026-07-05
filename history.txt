@@ -1,0 +1,2 @@
+#V2
+SELECT name, language FROM skills LIMIT 3;

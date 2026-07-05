@@ -251,13 +251,47 @@ impl MemoryEngine {
     pub async fn retrieve_skills_similar(&self, query_emb: &[f32], limit: usize) -> surrealdb::Result<Vec<(Skill, f32)>> {
         let mut result = self.db.query("SELECT * FROM skills;").await?;
         let raw: Vec<serde_json::Value> = result.take(0)?;
-        let mut skills: Vec<(Skill, f32)> = raw.iter()
-            .filter_map(|v| {
-                let skill: Skill = serde_json::from_value(v.clone()).ok()?;
-                let sim = Self::cosine_sim(query_emb, &skill.embedding);
-                Some((skill, sim))
-            })
-            .collect();
+
+        let mut skills: Vec<(Skill, f32)> = Vec::new();
+        for v in &raw {
+            // Extract fields manually from JSON to avoid deserialization bugs
+            let name = v.get("name").and_then(|n| n.as_str()).unwrap_or("");
+            let code = v.get("code").and_then(|c| c.as_str()).unwrap_or("");
+            let desc = v.get("description").and_then(|d| d.as_str()).unwrap_or("");
+            let lang = v.get("language").and_then(|l| l.as_str()).unwrap_or("bash");
+            let verified = v.get("verified").and_then(|x| x.as_bool()).unwrap_or(false);
+            let success = v.get("success_count").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+            let failure = v.get("failure_count").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+            let id = v.get("id").and_then(|i| i.as_str()).unwrap_or("").to_string();
+
+            // Parse embedding array
+            let emb: Vec<f32> = v.get("embedding")
+                .and_then(|e| e.as_array())
+                .map(|arr| arr.iter().filter_map(|x| x.as_f64().map(|f| f as f32)).collect())
+                .unwrap_or_default();
+
+            if name.is_empty() || emb.is_empty() {
+                continue;
+            }
+
+            let sim = Self::cosine_sim(query_emb, &emb);
+
+            skills.push((Skill {
+                id,
+                name: name.to_string(),
+                description: desc.to_string(),
+                code: code.to_string(),
+                language: lang.to_string(),
+                embedding: emb,
+                success_count: success,
+                failure_count: failure,
+                last_used: chrono::Utc::now(),
+                verified,
+                dependencies: vec![],
+                created_from: None,
+            }, sim));
+        }
+
         skills.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
         skills.truncate(limit);
         Ok(skills)
@@ -268,7 +302,30 @@ impl MemoryEngine {
             "SELECT * FROM skills WHERE name = '{n}' LIMIT 1;", n = name
         )).await?;
         let raw: Vec<serde_json::Value> = result.take(0)?;
-        Ok(raw.first().and_then(|v| serde_json::from_value(v.clone()).ok()))
+        let v = match raw.first() {
+            Some(v) => v,
+            None => return Ok(None),
+        };
+
+        let skill_name = v.get("name").and_then(|n| n.as_str()).unwrap_or("");
+        if skill_name.is_empty() { return Ok(None); }
+
+        Ok(Some(Skill {
+            id: v.get("id").and_then(|i| i.as_str()).unwrap_or("").to_string(),
+            name: skill_name.to_string(),
+            description: v.get("description").and_then(|d| d.as_str()).unwrap_or("").to_string(),
+            code: v.get("code").and_then(|c| c.as_str()).unwrap_or("").to_string(),
+            language: v.get("language").and_then(|l| l.as_str()).unwrap_or("bash").to_string(),
+            embedding: v.get("embedding").and_then(|e| e.as_array())
+                .map(|arr| arr.iter().filter_map(|x| x.as_f64().map(|f| f as f32)).collect())
+                .unwrap_or_default(),
+            success_count: v.get("success_count").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
+            failure_count: v.get("failure_count").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
+            last_used: chrono::Utc::now(),
+            verified: v.get("verified").and_then(|x| x.as_bool()).unwrap_or(false),
+            dependencies: vec![],
+            created_from: None,
+        }))
     }
 
     pub async fn verify_skill(&self, skill_id: &str) -> surrealdb::Result<()> {

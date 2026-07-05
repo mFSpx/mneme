@@ -47,7 +47,7 @@ impl Agent {
 
         // 3. PLAN — Voyager: retrieve relevant skills, check curriculum
         let next_goal = self.memory.next_goal().await.unwrap_or(None);
-        let skills = self.memory.retrieve_skills_similar(&[0.1, 0.2, 0.3], 3).await.unwrap_or_default();
+        let skills = self.memory.retrieve_skills_similar(&[0.1; 16], 5).await.unwrap_or_default();
         let skill_names: Vec<String> = skills.iter().map(|(s, _)| s.name.clone()).collect();
 
         // 4. EXECUTE — call Bonsai with full context
@@ -133,18 +133,45 @@ impl Agent {
 
         match self.llm.chat(
             Model::Bonsai,
-            "You are a task execution agent with access to a skill library. Use the persona, skills, goals, and past episodes provided to execute the task. Be concise.",
+            "You are a task execution agent with access to a skill library. Use the persona, skills, goals, and past episodes provided to execute the task. Be concise. Name the skill you want to use.",
             &prompt,
             128,
             0.0,
         ).await {
             Ok(response) => {
-                Outcome::Success {
-                    receipts: vec![
-                        format!("bonsai_response: {}", response),
-                        format!("past_episodes: {}", past_episodes.len()),
-                    ]
+                // Bonsai named a skill — look it up and execute it
+                let mut executed = false;
+                let mut receipts: Vec<String> = vec![
+                    format!("bonsai_response: {}", response),
+                    format!("past_episodes: {}", past_episodes.len()),
+                ];
+
+                // Search the response for a skill name match
+                for skill_name in skills {
+                    if response.contains(skill_name.as_str()) {
+                        // Look up skill in DB
+                        if let Ok(Some(skill)) = self.memory.get_skill(skill_name).await {
+                            let (stdout, stderr, code) = crate::executor::SkillExecutor::execute(
+                                &skill.language, &skill.code, &[]
+                            );
+                            receipts.push(format!(
+                                "executed skill '{}' ({}): exit={}, stdout={}, stderr={}",
+                                skill_name, skill.language, code,
+                                stdout.trim(),
+                                stderr.trim()
+                            ));
+                            executed = true;
+                            let _ = self.memory.record_skill_result(&skill.id, code == 0).await;
+                            break;
+                        }
+                    }
                 }
+
+                if !executed {
+                    receipts.push("no skill matched bonsai response".to_string());
+                }
+
+                Outcome::Success { receipts }
             }
             Err(e) => {
                 Outcome::Failure {

@@ -9,6 +9,7 @@ mod benchmark;
 mod agent;
 mod audit;
 mod llm;
+mod executor;
 
 use memory::MemoryEngine;
 use ablation::AblationRunner;
